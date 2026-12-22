@@ -47,10 +47,8 @@ class UtilsCog(commands.Cog):
         hosts = {
             'main': (endpoints.jwa, ['/']),
             'api': (endpoints.jwa, ['/juicewrld/']),
-            'master (deprecated)': (endpoints.media, ['/status/']),
             'player': (endpoints.player, ['/']),
             'beta': (endpoints.beta, ['/']),
-            
         }
         session = await getSession()
         status_lines = []

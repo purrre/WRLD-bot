@@ -7,7 +7,7 @@ from discord.ui import MediaGallery, Section, TextDisplay, Thumbnail, Button
 from discord import ButtonStyle
 
 from config import emojis, endpoints
-from utils.functions import fetchJson, checkApiHealth, apiHost
+from utils.functions import fetchJson
 from utils.database import db
 from utils.components import PersistentSongView, createContainer, createSimplePagination
 
@@ -55,8 +55,6 @@ class CoversCog(commands.Cog):
     @commands.cooldown(1, 8, commands.BucketType.user)
     async def cover(self, ctx, *, query: str):
         await ctx.defer()
-        if not await checkApiHealth(endpoints.covers_health):
-            return await ctx.respond(f"{emojis.fail} juicewrldapi.com is down. Please try again later.\n-# If this persists, contact the juicewrldapi team", ephemeral=True)
         cleaned = clean_cover_query(query)
         image_urls = await search_covers(cleaned)
         if not image_urls:
