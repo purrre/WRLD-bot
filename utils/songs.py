@@ -181,6 +181,14 @@ def extract_fnames(file_names_field):
         return cleaned
     return [field_str]
 
+def _era_gate_candidates(candidates, era_name):
+    if not era_name or not candidates:
+        return candidates
+    era_filtered = {p: v for p, v in candidates.items() if era_folder_matches(era_name, p)}
+    if era_filtered:
+        return era_filtered
+    return {p: v for p, v in candidates.items() if len(str(p).split("/")) < 3}
+
 async def find_session_file(song):
     query = song.get("name") or ((song.get("track_titles") or [""])[0])
     if not query:
@@ -188,10 +196,8 @@ async def find_session_file(song):
     search_terms = build_session_search_terms(query, song)
     if not search_terms:
         return None
-    zip_path = None
-    edit_path = None
-    zip_best_score = 0
-    edit_best_score = 0
+    zip_candidates = {}
+    edit_candidates = {}
     try:
         for term in search_terms:
             items = await fetchBrowseItems(term)
@@ -200,23 +206,26 @@ async def find_session_file(song):
                 ext = str(item.get("extension", "")).lower()
                 if not path:
                     continue
-                if not zip_path and ext == ".zip" and path.startswith("Studio Sessions/"):
+                if ext == ".zip" and path.startswith("Studio Sessions/"):
                     score = score_candidate(item, search_terms, require_sessions_hint=True)
                     path_lower = path.lower()
                     if "protools" in path_lower or "album deliverables" in path_lower:
                         score += 5
-                    if score > zip_best_score:
-                        zip_best_score = score
-                        zip_path = path
-                if not edit_path and path.startswith("Session Edits/"):
+                    existing = zip_candidates.get(path)
+                    if score > 0 and (existing is None or score > existing):
+                        zip_candidates[path] = score
+                if path.startswith("Session Edits/"):
                     score = score_candidate(item, search_terms, require_sessions_hint=False)
-                    if score > edit_best_score:
-                        edit_best_score = score
-                        edit_path = path
-            if zip_path and edit_path:
-                break
+                    existing = edit_candidates.get(path)
+                    if score > 0 and (existing is None or score > existing):
+                        edit_candidates[path] = score
     except Exception as e:
         consoleLog("SESSION_FILE", f"error finding session file: {e}", type="error")
+    era_name = _song_era_name(song)
+    zip_candidates = _era_gate_candidates(zip_candidates, era_name)
+    edit_candidates = _era_gate_candidates(edit_candidates, era_name)
+    zip_path = max(zip_candidates, key=zip_candidates.get) if zip_candidates else None
+    edit_path = max(edit_candidates, key=edit_candidates.get) if edit_candidates else None
     if not zip_path and not edit_path:
         return None
     return {"zip_path": zip_path, "edit_path": edit_path}
@@ -542,7 +551,7 @@ def build_song_details_lines(song, mode="info"):
     elif mode == "session":
         record_date = str(song.get("record_dates", "") or "").strip()
         if record_date and record_date.lower() not in INVALID_VALS:
-            lines.append(f"-# Recording Dates: {record_date.replace(chr(10), ' ').replace(chr(13), ' ')}")
+            lines.append(f"-# {record_date.replace(chr(10), ' ').replace(chr(13), ' ')}")
     return lines
 
 def build_song_container(song, include_details=True, mode="info"):
@@ -951,15 +960,17 @@ class SessionZipSendButton(discord.ui.Button):
         await send_file(interaction, downloadUrl(self.path, plus=True), os.path.basename(self.path), "Session Zip")
 
 def build_session_search_terms(query, song=None):
-    terms = [str(query).strip()]
+    terms = []
     if song:
         terms.append(str(song.get("name", "")).strip())
         terms.extend([str(title).strip() for title in (song.get("track_titles") or []) if str(title).strip()])
         terms.extend(extract_fnames(song.get("file_names")))
+    else:
+        terms.append(str(query).strip())
     cleaned = []
     seen = set()
     for term in terms:
-        if not term:
+        if not term or term.strip().lower() in INVALID_VALS:
             continue
         normalized = stripVersionMarkers(term)
         key = normalizeText(normalized)
@@ -1000,51 +1011,66 @@ def era_folder_matches(era_name, path):
         return False
     return normalizeText(full_era) in normalizeText(parts[1])
 
-async def find_best_session_asset(query, *, kind):
-    matched_song = None
-    results = findClosestMatch(stripVersionMarkers(query), listAll=True)
-    if results and isinstance(results, dict):
-        matched_song = results.get("best")
-    search_terms = build_session_search_terms(query, matched_song)
-    if not search_terms:
-        return [], matched_song
-    candidates_by_path = {}
-    for term in search_terms:
-        items = await fetchBrowseItems(term)
-        for item in items:
-            path = str(item.get("path", "")).strip()
-            ext = str(item.get("extension", "")).lower()
-            if not path:
-                continue
-            if kind == "zip":
-                if ext != ".zip" or not path.startswith("Studio Sessions/"):
+def _song_era_name(song):
+    era = song.get("era")
+    if isinstance(era, dict):
+        return era.get("name")
+    return str(era) if era else None
+
+async def find_best_session_asset(query, *, kind, song=None):
+    if song is not None:
+        candidate_songs = [song]
+        fallback = song
+    else:
+        results = findClosestMatch(stripVersionMarkers(query), listAll=True)
+        all_matches = results.get("all", []) if results and isinstance(results, dict) else []
+        candidate_songs = [s for s in all_matches if str(s.get("category", "")).lower() == "recording_session"]
+        fallback = results.get("best") if results and isinstance(results, dict) else None
+    best_song = None
+    best_candidates = {}
+    other_songs = []
+    for song in candidate_songs:
+        if not song:
+            continue
+        search_terms = build_session_search_terms(query, song)
+        if not search_terms:
+            continue
+        song_candidates = {}
+        for term in search_terms:
+            items = await fetchBrowseItems(term)
+            for item in items:
+                path = str(item.get("path", "")).strip()
+                ext = str(item.get("extension", "")).lower()
+                if not path:
                     continue
-                score = score_candidate(item, search_terms, require_sessions_hint=True)
-                path_lower = path.lower()
-                if "protools" in path_lower or "album deliverables" in path_lower:
-                    score += 5
-            else:
-                if not path.startswith("Session Edits/"):
-                    continue
-                score = score_candidate(item, search_terms, require_sessions_hint=False)
-            existing = candidates_by_path.get(path)
-            if existing is None or score > existing[0]:
-                candidates_by_path[path] = (score, item)
-    if not candidates_by_path:
-        return [], matched_song
-    era_name = None
-    if matched_song:
-        era = matched_song.get("era")
-        if isinstance(era, dict):
-            era_name = era.get("name")
-        elif era:
-            era_name = str(era)
-    if era_name:
-        era_filtered = {p: v for p, v in candidates_by_path.items() if era_folder_matches(era_name, p)}
-        if era_filtered:
-            candidates_by_path = era_filtered
-    sorted_paths = [p for p, _ in sorted(candidates_by_path.items(), key=lambda e: e[1][0], reverse=True)]
-    return sorted_paths, matched_song
+                if kind == "zip":
+                    if ext != ".zip" or not path.startswith("Studio Sessions/"):
+                        continue
+                    score = score_candidate(item, search_terms, require_sessions_hint=True)
+                    path_lower = path.lower()
+                    if "protools" in path_lower or "album deliverables" in path_lower:
+                        score += 5
+                else:
+                    if not path.startswith("Session Edits/"):
+                        continue
+                    score = score_candidate(item, search_terms, require_sessions_hint=False)
+                existing = song_candidates.get(path)
+                if existing is None or score > existing[0]:
+                    song_candidates[path] = (score, item)
+        if not song_candidates:
+            continue
+        song_candidates = _era_gate_candidates(song_candidates, _song_era_name(song))
+        if not song_candidates:
+            continue
+        if best_song is None:
+            best_song = song
+            best_candidates = song_candidates
+        else:
+            other_songs.append(song)
+    if not best_candidates:
+        return [], fallback, []
+    sorted_paths = [p for p, _ in sorted(best_candidates.items(), key=lambda e: e[1][0], reverse=True)]
+    return sorted_paths, best_song, other_songs
 
 def build_session_asset_view(*, title, all_titles=None, category, path, song, button, extra_buttons=None, show_file=True, cover_url=None):
     cont = createContainer()
