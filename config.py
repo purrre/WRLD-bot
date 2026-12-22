@@ -80,7 +80,7 @@ class endpoints:
     covers = f"{jwa}/juicewrld/files/browse/?dir=Cover%20Arts&search="
     covers_community = f"{jwa}/juicewrld/files/browse/?channel=community&dir=Cover%20Arts&search="
     covers_health = f"{jwa}/juicewrld/files/browse/?dir=Cover%20Arts&search=test"
-    groupbuys = f"{wrld}/api/groupbuys"
+    groupbuys = f"{jwa}/juicewrld/groupbuys/"
 
 class colors:
     red = 0xBB2124

@@ -200,6 +200,20 @@ class CacheSync:
                 await asyncio.sleep(wait)
         return result
 
+    async def fetchNumberedPages(self, url, page_size=200):
+        sep = "&" if "?" in url else "?"
+        success, first = await self.fetchWithRetry(f"{url}{sep}page_size={page_size}&page=1", False)
+        if not success or not isinstance(first, dict):
+            return success, first
+        results = list(first.get("results", []) or [])
+        num_pages = int(first.get("num_pages") or 1)
+        if num_pages > 1:
+            fetches = [self.fetchWithRetry(f"{url}{sep}page_size={page_size}&page={p}", False) for p in range(2, num_pages + 1)]
+            for ok, page in await asyncio.gather(*fetches):
+                if ok and isinstance(page, dict):
+                    results.extend(page.get("results", []) or [])
+        return True, results
+
     async def readMeta(self, name):
         try:
             raw = await getRedis().get(metaKey(name))
@@ -217,14 +231,87 @@ class CacheSync:
         store[name] = data
         meta[name] = metadata
 
+    @staticmethod
+    def _transformGroupbuys(raw_list):
+        if not isinstance(raw_list, list):
+            return raw_list
+        entries = []
+        yearly = {}
+        for item in raw_list:
+            title = str(item.get("title", "")).strip()
+            goal = item.get("goal_usd") or 0
+            raised = item.get("raised_usd") or 0
+            started = str(item.get("started_on", "")).strip()
+            ended = str(item.get("ended_on", "")).strip()
+            outcome = str(item.get("outcome", "")).strip()
+            host = str(item.get("host", "")).strip()
+            notes = str(item.get("notes", "")).strip()
+            blind = item.get("blind", False)
+            og = str(item.get("og_surfaced", "")).strip().lower() == "yes"
+            songs = item.get("songs") or []
+            era_name = ""
+            alternates = []
+            song_ids = []
+            song_names = []
+            gb_image = ""
+            for s in songs:
+                era = s.get("era")
+                if isinstance(era, dict) and era.get("name"):
+                    era_name = era["name"]
+                sname = str(s.get("name", "")).strip()
+                if sname:
+                    song_names.append(sname)
+                    if sname != title:
+                        alternates.append(sname)
+                sid = s.get("public_id")
+                if sid is not None:
+                    song_ids.append(sid)
+                img = str(s.get("image_url") or "").strip()
+                if img and not gb_image:
+                    gb_image = img
+            entry = {
+                "title": title,
+                "project": era_name,
+                "price": goal,
+                "raised": raised,
+                "start_date": started,
+                "end_date": ended,
+                "finished": outcome == "finished",
+                "ogfile": og,
+                "blind": blind,
+                "host": host,
+                "notes": notes,
+                "additional_info": notes,
+                "alternates": alternates,
+                "family": alternates,
+                "song_ids": song_ids,
+                "song_names": song_names,
+                "image_url": gb_image,
+            }
+            entries.append(entry)
+            year = started[:4] if started else None
+            if year:
+                y = yearly.setdefault(year, {"year": year, "total": 0, "finished": 0, "surfaced": 0, "label": "Groupbuys / Personal Buys"})
+                y["total"] += goal
+                if outcome == "finished":
+                    y["finished"] += 1
+                if og:
+                    y["surfaced"] += 1
+        return {"entries": entries, "yearly_stats": yearly}
+
     async def syncEndpoint(self, name, url, paginate=True):
         consoleLog("CACHE", f"fetching {name}...")
         start = time.perf_counter()
         oldMeta = await self.readMeta(name)
-        success, data = await self.fetchWithRetry(url, paginate=paginate)
+        if name == "groupbuys":
+            success, data = await self.fetchNumberedPages(url)
+        else:
+            success, data = await self.fetchWithRetry(url, paginate=paginate)
         if not success:
             consoleLog("CACHE", f"failed to fetch {name}", type="error")
             return None
+        if name == "groupbuys":
+            data = self._transformGroupbuys(data)
         dataHash = computeHash(data)
         if oldMeta and oldMeta.get("data_hash") == dataHash:
             if name not in store:
@@ -292,7 +379,7 @@ class CacheSync:
             self.syncEndpoint("eras", config.endpoints.eras),
             self.syncEndpoint("songs", config.endpoints.songs),
             self.syncEndpoint("albums", config.endpoints.albums),
-            self.syncEndpoint("groupbuys", config.endpoints.groupbuys, paginate=False),
+            self.syncEndpoint("groupbuys", config.endpoints.groupbuys),
         )
         songs = store.get("songs")
         if not songs:

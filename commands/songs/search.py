@@ -6,7 +6,7 @@ from discord.ext import bridge, commands
 from discord import SeparatorSpacingSize, ButtonStyle
 from discord.ui import Button, ActionRow
 
-from commands.songs.groupbuy import create_groupbuy_container
+from commands.songs.groupbuy import create_groupbuy_container, find_groupbuy_entry
 from config import NOT_YOURS, emojis
 from utils.functions import downloadUrl, findClosestMatch, consoleLog, fireAndForget
 from utils.database import db
@@ -44,18 +44,27 @@ class SearchCog(commands.Cog):
             await interaction.followup.send(view=view, ephemeral=True)
 
     async def send_groupbuy(self, interaction, song):
-        gb = song.get("groupbuy_info") or {}
-        if not isinstance(gb, dict) or not any(gb.values()):
-            return await interaction.response.send_message(f"{emojis.fail} No groupbuy information available for this song.", ephemeral=True)
-        era = song.get("era")
-        entry = {
-            "gb": gb,
-            "title": song.get("name", "Unknown"),
-            "alternates": (song.get("track_titles") or [])[1:],
-            "project": era.get("name") if isinstance(era, dict) else era,
-            "blind": gb.get("blind", False),
-            "additional_info": gb.get("notes") or gb.get("additional_info", ""),
-        }
+        entry = find_groupbuy_entry(song)
+        if not entry:
+            gb = song.get("groupbuy_info") or {}
+            if not isinstance(gb, dict) or not any(gb.values()):
+                return await interaction.response.send_message(f"{emojis.fail} No groupbuy information available for this song.", ephemeral=True)
+            era = song.get("era")
+            entry = {
+                "title": song.get("name", "Unknown"),
+                "alternates": (song.get("track_titles") or [])[1:],
+                "project": era.get("name") if isinstance(era, dict) else era,
+                "blind": gb.get("blind", False),
+                "price": gb.get("price", 0),
+                "raised": gb.get("raised", 0),
+                "host": gb.get("host", ""),
+                "start_date": gb.get("start_date", ""),
+                "end_date": gb.get("end_date", ""),
+                "finished": gb.get("finished", False),
+                "ogfile": gb.get("surfaced_with_og", gb.get("ogfile", False)),
+                "notes": gb.get("additional_info") or gb.get("notes", ""),
+                "image_url": song.get("image_url", ""),
+            }
         gb_cont = await create_groupbuy_container(entry)
         await interaction.response.send_message(view=createView(gb_cont, viewClass=PersistentSongView), ephemeral=True)
 
@@ -119,7 +128,7 @@ class SearchCog(commands.Cog):
             main_cont.add_item(ActionRow(*og_buttons))
         action_buttons = []
         gb = song.get("groupbuy_info") or {}
-        if isinstance(gb, dict) and any(gb.values()):
+        if (isinstance(gb, dict) and any(gb.values())) or find_groupbuy_entry(song):
             action_buttons.append(Button(label="Groupbuy Info", style=ButtonStyle.gray, custom_id=f"gb_{song.get('public_id')}_{user_id}"))
         lyrics = str(song.get("lyrics", "") or "").strip()
         if lyrics and lyrics.lower() not in INVALID_VALS:
